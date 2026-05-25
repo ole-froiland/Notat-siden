@@ -98,21 +98,10 @@ function completeNote(id) {
     }, 300);
 }
 
-// Slett notat
+// Slett notat - fjerner notatet helt uten å lagre i historikk
 function deleteNote(id) {
     const noteIndex = notes.findIndex(note => note.id === id);
     if (noteIndex === -1) return;
-    
-    const note = notes[noteIndex];
-    
-    // Lagre i historikk før sletting
-    const deletedNote = {
-        ...note,
-        deletedAt: new Date().toISOString(),
-        deletedTimestamp: formatDate(new Date())
-    };
-    completedNotes.unshift(deletedNote);
-    saveCompletedNotes();
     
     notes.splice(noteIndex, 1);
     saveNotes();
