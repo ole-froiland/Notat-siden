@@ -4,16 +4,24 @@ const addButton = document.getElementById('addButton');
 const notesList = document.getElementById('notesList');
 const historyButton = document.getElementById('historyButton');
 const micButton = document.getElementById('micButton');
+const historyOverlay = document.getElementById('historyOverlay');
+const historyClose = document.getElementById('historyClose');
+const historyList = document.getElementById('historyList');
 
 // Notatdata
 let notes = [];
 let completedNotes = [];
+
+// Talegjenkjenning
+let recognition = null;
+let isListening = false;
 
 // Initialisering
 document.addEventListener('DOMContentLoaded', function() {
     loadNotes();
     loadCompletedNotes();
     renderNotes();
+    initSpeechRecognition();
     
     // Event listeners
     addButton.addEventListener('click', addNote);
@@ -24,14 +32,16 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     
     // Historikk-knapp
-    historyButton.addEventListener('click', function() {
-        console.log('Historikk-knapp klikket (ikke implementert ennå)');
+    historyButton.addEventListener('click', openHistory);
+    historyClose.addEventListener('click', closeHistory);
+    historyOverlay.addEventListener('click', function(e) {
+        if (e.target === historyOverlay) {
+            closeHistory();
+        }
     });
     
     // Mikrofon-knapp
-    micButton.addEventListener('click', function() {
-        console.log('Mikrofon-knapp klikket (ikke implementert ennå)');
-    });
+    micButton.addEventListener('click', toggleSpeechRecognition);
 });
 
 // Legg til nytt notat
@@ -42,16 +52,12 @@ function addNote() {
         return;
     }
     
+    const now = new Date();
     const note = {
         id: Date.now(),
         text: noteText,
-        timestamp: new Date().toLocaleString('nb-NO', {
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit'
-        })
+        createdAt: now.toISOString(),
+        timestamp: formatDate(now)
     };
     
     notes.unshift(note);
@@ -77,7 +83,8 @@ function completeNote(id) {
         // Flytt til fullførte notater
         const completedNote = {
             ...note,
-            completedAt: new Date().toISOString()
+            completedAt: new Date().toISOString(),
+            completedTimestamp: formatDate(new Date())
         };
         completedNotes.unshift(completedNote);
         
@@ -93,9 +100,34 @@ function completeNote(id) {
 
 // Slett notat
 function deleteNote(id) {
-    notes = notes.filter(note => note.id !== id);
+    const noteIndex = notes.findIndex(note => note.id === id);
+    if (noteIndex === -1) return;
+    
+    const note = notes[noteIndex];
+    
+    // Lagre i historikk før sletting
+    const deletedNote = {
+        ...note,
+        deletedAt: new Date().toISOString(),
+        deletedTimestamp: formatDate(new Date())
+    };
+    completedNotes.unshift(deletedNote);
+    saveCompletedNotes();
+    
+    notes.splice(noteIndex, 1);
     saveNotes();
     renderNotes();
+}
+
+// Formater dato
+function formatDate(date) {
+    return date.toLocaleString('nb-NO', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit'
+    });
 }
 
 // Lagre notater til localStorage
@@ -142,18 +174,22 @@ function renderNotes() {
     
     notesList.innerHTML = notes.map(note => `
         <div class="note-item" data-note-id="${note.id}">
-            <div class="note-checkbox">
-                <input type="checkbox" id="check-${note.id}" onchange="completeNote(${note.id})">
-                <label for="check-${note.id}" class="checkbox-label"></label>
-            </div>
-            <div class="note-text">${escapeHtml(note.text)}</div>
-            <div class="note-timestamp">${note.timestamp}</div>
             <button class="delete-button" onclick="deleteNote(${note.id})" title="Slett notat">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <line x1="18" y1="6" x2="6" y2="18"/>
                     <line x1="6" y1="6" x2="18" y2="18"/>
                 </svg>
             </button>
+            <div class="note-item-top">
+                <div class="note-checkbox">
+                    <input type="checkbox" id="check-${note.id}" onchange="completeNote(${note.id})">
+                    <label for="check-${note.id}" class="checkbox-label"></label>
+                </div>
+                <div class="note-text">${escapeHtml(note.text)}</div>
+            </div>
+            <div class="note-item-bottom">
+                <div class="note-timestamp">${note.timestamp}</div>
+            </div>
         </div>
     `).join('');
 }
@@ -163,4 +199,96 @@ function escapeHtml(text) {
     const div = document.createElement('div');
     div.textContent = text;
     return div.innerHTML;
+}
+
+// Historikk
+function openHistory() {
+    renderHistory();
+    historyOverlay.classList.add('active');
+}
+
+function closeHistory() {
+    historyOverlay.classList.remove('active');
+}
+
+function renderHistory() {
+    if (completedNotes.length === 0) {
+        historyList.innerHTML = `
+            <div class="history-empty">
+                <p>Ingen historikk ennå</p>
+            </div>
+        `;
+        return;
+    }
+    
+    historyList.innerHTML = completedNotes.map(note => {
+        const createdDate = note.createdAt ? formatDate(new Date(note.createdAt)) : note.timestamp;
+        const deletedDate = note.completedAt ? formatDate(new Date(note.completedAt)) : (note.deletedTimestamp || note.completedTimestamp || '');
+        
+        return `
+            <div class="history-item">
+                <div class="history-item-text">${escapeHtml(note.text)}</div>
+                <div class="history-item-dates">
+                    <span>Opprettet: ${createdDate}</span>
+                    <span>Fullført: ${deletedDate}</span>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+// Talegjenkjenning (Speech Recognition)
+function initSpeechRecognition() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    
+    if (!SpeechRecognition) {
+        micButton.style.display = 'none';
+        return;
+    }
+    
+    recognition = new SpeechRecognition();
+    recognition.lang = 'nb-NO';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    
+    recognition.onresult = function(event) {
+        let transcript = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+            transcript += event.results[i][0].transcript;
+        }
+        noteInput.value = transcript;
+    };
+    
+    recognition.onend = function() {
+        stopListening();
+    };
+    
+    recognition.onerror = function(event) {
+        console.error('Talegjenkjenning feil:', event.error);
+        stopListening();
+    };
+}
+
+function toggleSpeechRecognition() {
+    if (!recognition) {
+        alert('Talegjenkjenning støttes ikke i denne nettleseren. Prøv Chrome eller Safari.');
+        return;
+    }
+    
+    if (isListening) {
+        recognition.stop();
+    } else {
+        recognition.start();
+        startListening();
+    }
+}
+
+function startListening() {
+    isListening = true;
+    micButton.classList.add('mic-active');
+}
+
+function stopListening() {
+    isListening = false;
+    micButton.classList.remove('mic-active');
 }
